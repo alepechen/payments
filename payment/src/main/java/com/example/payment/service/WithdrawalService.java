@@ -3,7 +3,7 @@ package com.example.payment.service;
 import com.example.payment.domain.Account;
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentType;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.dto.CreateResult;
 import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.exception.CurrencyMismatchException;
@@ -85,7 +85,7 @@ public class WithdrawalService {
 
     private CreateResult replay(Payment existing, CreateWithdrawalRequest request) {
         boolean sameRequest = existing.getType() == PaymentType.WITHDRAWAL
-                && existing.getAmount() == request.amount()
+                && existing.getAmount() == request.amount()          // a withdrawal's amount is never null
                 && existing.getCurrency().equals(request.currency());
         if (!sameRequest) {
             throw new IdempotencyConflictException(
@@ -98,12 +98,12 @@ public class WithdrawalService {
 
     @Transactional
     public void decline(UUID id, String reason) {
-        PaymentGuard.reloadIfStatusIs(payments, id, WithdrawalStatus.CREATED).ifPresent(p -> p.decline(reason));
+        PaymentGuard.reloadIfStatusIs(payments, id, PaymentStatus.CREATED).ifPresent(p -> p.decline(reason));
     }
 
     @Transactional
     public void markInitiated(UUID id, String vendorPaymentId) {
-        PaymentGuard.reloadIfStatusIs(payments, id, WithdrawalStatus.HELD).ifPresent(p -> p.markInitiated(vendorPaymentId));
+        PaymentGuard.reloadIfStatusIs(payments, id, PaymentStatus.HELD).ifPresent(p -> p.markInitiated(vendorPaymentId));
     }
 
     /** A failed attempt: attempts++ and back off min(2^attempts x 1s, 10 min) plus jitter. */

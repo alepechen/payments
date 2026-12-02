@@ -4,7 +4,7 @@ import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentType;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
@@ -42,8 +42,8 @@ import static org.mockito.Mockito.doThrow;
 @Import(FakeVendorGateway.Config.class)
 class PayoutWorkerTest {
 
-    private static final Set<WithdrawalStatus> IN_FLIGHT =
-            Set.of(WithdrawalStatus.CREATED, WithdrawalStatus.HELD, WithdrawalStatus.INITIATED);
+    private static final Set<PaymentStatus> IN_FLIGHT =
+            Set.of(PaymentStatus.CREATED, PaymentStatus.HELD, PaymentStatus.INITIATED);
 
     @Autowired PayoutWorker worker;
     @Autowired FakeVendorGateway vendor;
@@ -73,22 +73,22 @@ class PayoutWorkerTest {
         // withdraw 100
         UUID id = withdrawals.create(
                 new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 100, "USD")).payment().getId();
-        assertThat(reload(id).getStatus()).isEqualTo(WithdrawalStatus.CREATED);
+        assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.CREATED);
 
         worker.tick();                                                  // CREATED -> HELD
-        assertThat(reload(id).getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(accounts.current().getHeld()).isEqualTo(heldBefore + 100);
         assertThat(vendor.createCalls()).isEmpty();                    // holding needs no vendor call
 
         worker.tick();                                                  // HELD -> INITIATED
         Payment initiated = reload(id);
-        assertThat(initiated.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(initiated.getStatus()).isEqualTo(PaymentStatus.INITIATED);
         assertThat(initiated.getVendorPaymentId()).isEqualTo(FakeVendorGateway.vendorIdFor(id));
         assertThat(vendor.createCalls()).containsExactly(id);           // reference = payment id
 
         worker.tick();                                                  // INITIATED -> COMPLETED
         Payment completed = reload(id);
-        assertThat(completed.getStatus()).isEqualTo(WithdrawalStatus.COMPLETED);
+        assertThat(completed.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(vendor.confirmCalls()).containsExactly(FakeVendorGateway.vendorIdFor(id));
 
         // balance 900 (relative to what other tests left), nothing held, available 900
@@ -119,7 +119,7 @@ class PayoutWorkerTest {
         long heldBefore = accounts.current().getHeld();
 
         worker.tick();                                                  // CREATED -> HELD
-        assertThat(reload(id).getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.HELD);
 
         // the save after the vendor call dies once; a crashed process records nothing either
         doThrow(new IllegalStateException("simulated crash")).doCallRealMethod()
@@ -127,13 +127,13 @@ class PayoutWorkerTest {
         doNothing().when(withdrawals).recordFailure(any(), any());
 
         worker.tick();                                                  // vendor OK, save fails
-        assertThat(reload(id).getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(reload(id).getVendorPaymentId()).isNull();
         assertThat(vendor.createCalls()).containsExactly(id);
 
         worker.tick();                                                  // same reference again -> saved
         Payment recovered = reload(id);
-        assertThat(recovered.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(recovered.getStatus()).isEqualTo(PaymentStatus.INITIATED);
         assertThat(recovered.getVendorPaymentId()).isEqualTo(FakeVendorGateway.vendorIdFor(id));
         assertThat(vendor.createCalls()).containsExactly(id, id);       // retried with the same reference
         assertThat(accounts.current().getHeld()).isEqualTo(heldBefore + 100);   // held once, not released

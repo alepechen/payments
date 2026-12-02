@@ -4,7 +4,7 @@ import com.example.payment.domain.Account;
 import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.repository.AccountRepository;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
@@ -62,7 +62,7 @@ class InitiatedStatusHandlerTest {
         accountService.hold(withdrawal.getId());
         vendorPaymentId = FakeVendorGateway.vendorIdFor(withdrawal.getId());
         withdrawalService.markInitiated(withdrawal.getId(), vendorPaymentId);
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);
     }
 
     @Test
@@ -70,7 +70,7 @@ class InitiatedStatusHandlerTest {
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
         assertThat(vendor.confirmCalls()).containsExactly(vendorPaymentId);
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.COMPLETED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(account.getBalance()).isEqualTo(900);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(900);
@@ -83,7 +83,7 @@ class InitiatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(account.getBalance()).isEqualTo(1000);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(1000);
@@ -96,14 +96,14 @@ class InitiatedStatusHandlerTest {
 
         for (int i = 1; i <= 20; i++) {
             handler.handle(withdrawal);
-            assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);   // never gives up
+            assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);   // never gives up
             assertThat(withdrawal.getAttempts()).isEqualTo(i);
             assertThat(account.getHeld()).isEqualTo(100);                               // hold kept throughout
         }
         handler.handle(withdrawal);                                                     // vendor back up
 
         assertThat(vendor.confirmCalls()).hasSize(21).containsOnly(vendorPaymentId);
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.COMPLETED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(account.getBalance()).isEqualTo(900);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(900);
@@ -117,7 +117,7 @@ class InitiatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(new StepResult.Throttled(retryAfter));
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);
         assertThat(withdrawal.getAttempts()).isZero();
         assertThat(withdrawal.getLastError()).isEqualTo("429 Too Many Requests");
         assertThat(withdrawal.getNextAttemptAt()).isAfterOrEqualTo(before.plus(retryAfter));
@@ -133,7 +133,7 @@ class InitiatedStatusHandlerTest {
 
         for (int i = 1; i <= 5; i++) {
             handler.handle(withdrawal);
-            assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+            assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);
             assertThat(withdrawal.getAttempts()).isEqualTo(i);
             assertThat(account.getHeld()).isEqualTo(100);
         }
@@ -141,7 +141,7 @@ class InitiatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(account.getBalance()).isEqualTo(1000);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(1000);
@@ -167,7 +167,7 @@ class InitiatedStatusHandlerTest {
                     .as("next attempt after failure %d", n)
                     .isBetween(before.plus(base), after.plus(base).plusSeconds(1));
         }
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);       // still never gives up
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);       // still never gives up
         assertThat(account.getHeld()).isEqualTo(100);
     }
 

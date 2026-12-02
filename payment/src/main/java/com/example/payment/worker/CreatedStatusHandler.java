@@ -1,7 +1,7 @@
 package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.exception.InsufficientFundsException;
 import com.example.payment.service.AccountService;
 import com.example.payment.service.WithdrawalService;
@@ -19,8 +19,8 @@ class CreatedStatusHandler implements StatusHandler {
     }
 
     @Override
-    public WithdrawalStatus status() {
-        return WithdrawalStatus.CREATED;
+    public PaymentStatus status() {
+        return PaymentStatus.CREATED;
     }
 
     @Override

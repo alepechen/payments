@@ -2,7 +2,7 @@ package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentType;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.repository.PaymentRepository;
 import com.example.payment.service.WithdrawalService;
 import org.slf4j.Logger;
@@ -23,7 +23,7 @@ class PayoutWorker {
 
     private final PaymentRepository paymentRepository;
     private final WithdrawalService withdrawalService;
-    private final Map<WithdrawalStatus, StatusHandler> handlers = new EnumMap<>(WithdrawalStatus.class);
+    private final Map<PaymentStatus, StatusHandler> handlers = new EnumMap<>(PaymentStatus.class);
     private Instant pausedUntil = Instant.EPOCH;   // only the scheduler thread touches this
 
     PayoutWorker(PaymentRepository paymentRepository, WithdrawalService withdrawalService,

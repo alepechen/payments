@@ -4,7 +4,7 @@ import com.example.payment.domain.Account;
 import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.repository.AccountRepository;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
@@ -56,7 +56,7 @@ class HeldStatusHandlerTest {
 
         withdrawal = payments.save(Payment.newWithdrawal(account, 100, "USD", "key-" + UUID.randomUUID()));
         accountService.hold(withdrawal.getId());
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
     }
 
     @Test
@@ -64,7 +64,7 @@ class HeldStatusHandlerTest {
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
         assertThat(vendor.createCalls()).containsExactly(withdrawal.getId());   // reference = payment id
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);
         assertThat(withdrawal.getVendorPaymentId()).isEqualTo(FakeVendorGateway.vendorIdFor(withdrawal.getId()));
         assertThat(withdrawal.getAttempts()).isZero();
         assertThat(account.getHeld()).isEqualTo(100);                           // still held until settle
@@ -77,7 +77,7 @@ class HeldStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(1000);
         assertThat(entriesFor(withdrawal)).containsExactlyInAnyOrder(HOLD, RELEASE);
@@ -90,7 +90,7 @@ class HeldStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(withdrawal.getAttempts()).isEqualTo(1);
         assertThat(withdrawal.getLastError()).isEqualTo("503 Service Unavailable");
         assertThat(withdrawal.getNextAttemptAt()).isAfter(before);              // backed off
@@ -104,13 +104,13 @@ class HeldStatusHandlerTest {
 
         for (int i = 1; i <= 4; i++) {
             handler.handle(withdrawal);
-            assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+            assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
             assertThat(withdrawal.getAttempts()).isEqualTo(i);
         }
         handler.handle(withdrawal);                                             // 5th failure: out of attempts
 
         assertThat(vendor.createCalls()).hasSize(5);
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(1000);
         assertThat(entriesFor(withdrawal)).containsExactlyInAnyOrder(HOLD, RELEASE);
@@ -122,7 +122,7 @@ class HeldStatusHandlerTest {
 
         for (int i = 0; i < 4; i++) handler.handle(withdrawal);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.INITIATED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.INITIATED);
         assertThat(withdrawal.getAttempts()).isZero();                          // confirm gets its own budget
         assertThat(withdrawal.getLastError()).isNull();
         assertThat(account.getHeld()).isEqualTo(100);
@@ -137,7 +137,7 @@ class HeldStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(new StepResult.Throttled(retryAfter));
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(withdrawal.getAttempts()).isZero();
         assertThat(withdrawal.getLastError()).isEqualTo("429 Too Many Requests");
         assertThat(withdrawal.getNextAttemptAt()).isAfterOrEqualTo(before.plus(retryAfter));

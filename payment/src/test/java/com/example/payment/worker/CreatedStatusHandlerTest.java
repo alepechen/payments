@@ -2,7 +2,7 @@ package com.example.payment.worker;
 
 import com.example.payment.domain.Account;
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.repository.AccountRepository;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
@@ -46,7 +46,7 @@ class CreatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(withdrawal.getAttempts()).isZero();
         assertThat(withdrawal.getLastError()).isNull();
         assertThat(account.getHeld()).isEqualTo(100);
@@ -59,7 +59,7 @@ class CreatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(withdrawal.getLastError()).isEqualTo("insufficient funds");
         assertThat(account.getHeld()).isZero();
         assertThat(ledgerRowsForAccount()).isEqualTo(1); // DEPOSIT only
@@ -72,7 +72,7 @@ class CreatedStatusHandlerTest {
 
         assertThat(handler.handle(withdrawal)).isEqualTo(StepResult.DONE);
 
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(withdrawal.getLastError()).isEqualTo("cancelled elsewhere");
         assertThat(account.getHeld()).isZero();
         assertThat(ledgerRowsForAccount()).isEqualTo(1);

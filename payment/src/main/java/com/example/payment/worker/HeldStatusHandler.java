@@ -1,7 +1,7 @@
 package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.service.AccountService;
 import com.example.payment.service.WithdrawalService;
 import com.example.payment.vendor.VendorGateway;
@@ -25,8 +25,8 @@ class HeldStatusHandler implements StatusHandler {
     }
 
     @Override
-    public WithdrawalStatus status() {
-        return WithdrawalStatus.HELD;
+    public PaymentStatus status() {
+        return PaymentStatus.HELD;
     }
 
     @Override

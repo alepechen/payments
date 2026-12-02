@@ -36,7 +36,7 @@ public class AccountService {
     /** CREATED -> HELD: reserve the funds. A no-op if the payment is no longer CREATED. */
     @Transactional
     public void hold(UUID paymentId) {
-        PaymentGuard.reloadIfStatusIs(paymentRepository, paymentId, WithdrawalStatus.CREATED).ifPresent(payment -> {
+        PaymentGuard.reloadIfStatusIs(paymentRepository, paymentId, PaymentStatus.CREATED).ifPresent(payment -> {
             Account account = payment.getAccount();
 
             account.hold(payment.getAmount());           // checks available(), throws InsufficientFundsException
@@ -53,7 +53,7 @@ public class AccountService {
         Account account = payment.getAccount();
 
         account.settle(payment.getAmount());
-        payment.transitionTo(WithdrawalStatus.COMPLETED);
+        payment.transitionTo(PaymentStatus.COMPLETED);
         ledgerEntryRepository.save(
                 LedgerEntry.of(account, payment, LedgerEntryType.SETTLE, payment.getAmount()));
     }
@@ -65,7 +65,7 @@ public class AccountService {
         Account account = payment.getAccount();
 
         account.release(payment.getAmount());
-        payment.transitionTo(WithdrawalStatus.DECLINED);
+        payment.transitionTo(PaymentStatus.DECLINED);
         ledgerEntryRepository.save(
                 LedgerEntry.of(account, payment, LedgerEntryType.RELEASE, payment.getAmount()));
     }

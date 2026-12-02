@@ -2,7 +2,7 @@ package com.example.payment.service;
 
 import com.example.payment.domain.Account;
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.exception.InsufficientFundsException;
 import com.example.payment.repository.AccountRepository;
 import com.example.payment.repository.LedgerEntryRepository;
@@ -52,14 +52,14 @@ class AccountServiceTest {
         Payment withdrawal = newWithdrawal(100);
 
         accountService.hold(withdrawal.getId());
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.HELD);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.HELD);
         assertThat(account.getBalance()).isEqualTo(1000);
         assertThat(account.getHeld()).isEqualTo(100);
         assertThat(account.available()).isEqualTo(900);
 
-        withdrawal.transitionTo(WithdrawalStatus.INITIATED);
+        withdrawal.transitionTo(PaymentStatus.INITIATED);
         accountService.settle(withdrawal.getId());
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.COMPLETED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(account.getBalance()).isEqualTo(900);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(900);
@@ -74,7 +74,7 @@ class AccountServiceTest {
         assertThat(account.available()).isEqualTo(900);
 
         accountService.release(withdrawal.getId());
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.DECLINED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.DECLINED);
         assertThat(account.getBalance()).isEqualTo(1000);
         assertThat(account.getHeld()).isZero();
         assertThat(account.available()).isEqualTo(1000);
@@ -88,7 +88,7 @@ class AccountServiceTest {
         assertThatThrownBy(() -> accountService.hold(withdrawal.getId()))
                 .isInstanceOf(InsufficientFundsException.class);
         assertThat(account.getHeld()).isZero();
-        assertThat(withdrawal.getStatus()).isEqualTo(WithdrawalStatus.CREATED);
+        assertThat(withdrawal.getStatus()).isEqualTo(PaymentStatus.CREATED);
     }
 
     private Payment newWithdrawal(long amount) {

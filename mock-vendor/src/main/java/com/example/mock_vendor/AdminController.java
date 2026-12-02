@@ -24,18 +24,25 @@ class AdminController {
 
     private final PaymentStore store;
     private final VendorChaos chaos;
+    private final WebhookSender webhooks;
 
-    AdminController(PaymentStore store, VendorChaos chaos) {
+    AdminController(PaymentStore store, VendorChaos chaos, WebhookSender webhooks) {
         this.store = store;
         this.chaos = chaos;
+        this.webhooks = webhooks;
     }
 
-    /** Creates a completed PAYIN that the payment app can then register via {@code POST /deposits}. */
+    /**
+     * Creates a completed PAYIN and sends one signed {@code payin.completed} webhook to the payment app.
+     * If the webhook is lost, the payment app can still register the deposit via {@code POST /deposits}.
+     */
     @PostMapping("/deposits")
     @ResponseStatus(HttpStatus.CREATED)
     VendorPayment createDeposit(@RequestBody CreateDepositRequest req) {
-        return store.save(UUID.randomUUID().toString(), UUID.randomUUID(), VendorPaymentType.PAYIN,
+        VendorPayment payin = store.save(UUID.randomUUID().toString(), UUID.randomUUID(), VendorPaymentType.PAYIN,
                 VendorPaymentStatus.COMPLETED, req.amount(), req.currency());
+        webhooks.payinCompleted(payin.id());   // best effort, never throws
+        return payin;
     }
 
     @PostMapping("/chaos/{mode}")

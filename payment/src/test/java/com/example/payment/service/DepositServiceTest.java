@@ -3,7 +3,7 @@ package com.example.payment.service;
 import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.PaymentType;
-import com.example.payment.domain.WithdrawalStatus;
+import com.example.payment.domain.PaymentStatus;
 import com.example.payment.dto.CreateResult;
 import com.example.payment.exception.InvalidDepositException;
 import com.example.payment.exception.VendorUnavailableException;
@@ -63,7 +63,7 @@ class DepositServiceTest {
 
         assertThat(result.created()).isTrue();
         assertThat(result.payment().getType()).isEqualTo(PaymentType.DEPOSIT);
-        assertThat(result.payment().getStatus()).isEqualTo(WithdrawalStatus.COMPLETED);
+        assertThat(result.payment().getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(result.payment().getAmount()).isEqualTo(1000);
         assertThat(balance()).isEqualTo(before + 1000);
         assertThat(entriesFor(vendorId)).containsExactly(LedgerEntryType.DEPOSIT);

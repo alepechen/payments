@@ -6,8 +6,9 @@ import com.example.payment.domain.PaymentType;
 import java.time.Instant;
 import java.util.UUID;
 
+/** {@code amount} and {@code currency} are null while a deposit is PENDING. */
 public record PaymentResponse(UUID id, PaymentType type, String status,
-                              long amount, String currency, Instant createdAt) {
+                              Long amount, String currency, Instant createdAt) {
 
     public static PaymentResponse from(Payment payment) {
         return new PaymentResponse(payment.getId(), payment.getType(), payment.getStatus().name(),
