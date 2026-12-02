@@ -119,6 +119,41 @@ class DepositServiceTest {
     }
 
     @Test
+    void concurrentWebhookDeliveriesInsertOnePendingDeposit() throws Exception {
+        long before = balance();
+        int threads = 10;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            List<Future<CreateResult>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return deposits.registerPending(vendorId);
+                }));
+            }
+            ready.await();
+            go.countDown();
+
+            List<CreateResult> results = new ArrayList<>();
+            for (Future<CreateResult> f : futures) {
+                results.add(f.get());
+            }
+
+            assertThat(results).extracting(r -> r.payment().getId()).containsOnly(results.get(0).payment().getId());
+            assertThat(results).filteredOn(CreateResult::created).hasSize(1);
+            assertThat(results.get(0).payment().getStatus()).isEqualTo(PaymentStatus.PENDING);
+            assertThat(balance()).isEqualTo(before);
+            assertThat(entriesFor(vendorId)).isEmpty();
+            assertThat(vendor.getCalls()).isEmpty();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void payoutIsNotADeposit() {
         vendor.given(new VendorPayment(vendorId, UUID.randomUUID(), VendorPaymentType.PAYOUT,
                 VendorPaymentStatus.COMPLETED, 1000, "USD"));

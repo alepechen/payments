@@ -17,3 +17,5 @@ spring:
 server.shutdown: graceful               # let in-flight HTTP requests finish too
 management:
   endpoints.web.exposure.include: health
+payment:
+  webhook.secret: ${WEBHOOK_SECRET:}     # shared with mock-vendor; webhooks get 503 while empty

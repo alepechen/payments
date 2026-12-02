@@ -305,7 +305,7 @@ public class Payment {
     @Id UUID id;                                   // generated in code: UUID.randomUUID()
     @ManyToOne(optional = false) Account account;
     @Enumerated(EnumType.STRING) @Column(nullable = false) PaymentType type;
-    @Enumerated(EnumType.STRING) @Column(nullable = false) WithdrawalStatus status;
+    @Enumerated(EnumType.STRING) @Column(nullable = false) PaymentStatus status;
     @Column(nullable = false) long amount;
     @Column(nullable = false, length = 3) String currency;
     @Column(name = "client_idempotency_key") String clientIdempotencyKey;
@@ -336,17 +336,17 @@ Notes:
 - `@Check` (Hibernate annotation) adds a `CHECK` constraint. Even buggy code can't drive the balance negative.
 - H2 treats `NULL`s as distinct in unique constraints. Deposits without an idempotency key, and withdrawals without a vendor id yet, won't collide.
 - `LedgerEntry` is append-only: there are no setters, and the code never updates or deletes it.
-- Deposits reuse `Payment` with `type = DEPOSIT` and status `COMPLETED`. If you prefer, use a separate `DepositStatus` enum or a plain `String` status column with type-specific logic.
+- Deposits reuse `Payment` with `type = DEPOSIT` and status `COMPLETED`. Both types share one `PaymentStatus` enum (upgrade A adds `PENDING` for deposits).
 - Seed the single account at startup with an `ApplicationRunner`: create `demo/USD` if it doesn't exist.
 - `ddl-auto=update` adds new columns and tables but won't rename or drop anything. After an incompatible entity change, delete the H2 file (locally, `rm -rf data/`; on Fly, SSH in and delete `/data/payment*`, or recreate the volume).
 
 ### State machine
 
 ```java
-public enum WithdrawalStatus {
+public enum PaymentStatus {
     CREATED, HELD, INITIATED, COMPLETED, DECLINED;
 
-    private static final Map<WithdrawalStatus, Set<WithdrawalStatus>> ALLOWED = Map.of(
+    private static final Map<PaymentStatus, Set<PaymentStatus>> ALLOWED = Map.of(
         CREATED,   Set.of(HELD, DECLINED),
         HELD,      Set.of(INITIATED, DECLINED),
         INITIATED, Set.of(COMPLETED, DECLINED),
@@ -354,7 +354,7 @@ public enum WithdrawalStatus {
         DECLINED,  Set.of()
     );
 
-    public boolean canMoveTo(WithdrawalStatus next) { return ALLOWED.get(this).contains(next); }
+    public boolean canMoveTo(PaymentStatus next) { return ALLOWED.get(this).contains(next); }
     public boolean isTerminal() { return ALLOWED.get(this).isEmpty(); }
 }
 ```
@@ -470,10 +470,10 @@ public interface VendorGateway {
 
 The policies are built in code in `VendorResilienceConfig` (no Resilience4j starter and no YAML), one shared instance of each:
 
-| Policy         | Settings                                                                                                   |
-| -------------- | ---------------------------------------------------------------------------------------------------------- |
-| Retry          | 3 attempts, exponential random back-off from 200ms; retries only `Retryable` results, never exceptions     |
-| RateLimiter    | 10 per 1m, timeout 0 (don't block the worker; a refusal is `Throttled`, try again in a few seconds)        |
+| Policy         | Settings                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| Retry          | 3 attempts, exponential random back-off from 200ms; retries only `Retryable` results, never exceptions    |
+| RateLimiter    | 10 per 1m, timeout 0 (don't block the worker; a refusal is `Throttled`, try again in a few seconds)       |
 | CircuitBreaker | count-based window 10, min 5 calls, opens at 50% `Retryable`, 30s open, 2 half-open calls, auto half-open |
 
 - `VendorClient` decorates each call by hand, innermost to outermost: `CircuitBreaker` → `RateLimiter` → `Retry`. With `Retry` outermost, every attempt takes a permit ("retries count too") and is seen by the breaker. With the rate limiter outside the breaker, its refusals never count as calls.
@@ -540,21 +540,93 @@ The policies are built in code in `VendorResilienceConfig` (no Resilience4j star
 
 ### A. Deposit webhook with HMAC signature
 
-1. After `POST /admin/deposits`, mock-vendor sends `POST /webhooks/vendor` to payments with body `{ vendorPaymentId }` and these headers:
-   - `X-Signature: hex(HMAC-SHA256(secret, timestamp + "." + rawBody))`
-   - `X-Timestamp: <epoch seconds>`
-2. In payments, a filter in the webhook security chain:
-   - reads the raw body bytes once and re-exposes them through a request wrapper
-   - recomputes the HMAC and compares with `MessageDigest.isEqual` (constant time)
-   - rejects timestamps older than 5 minutes, which prevents replays
-   - returns `401` for a bad signature
-3. The handler calls the same `DepositService.register(vendorPaymentId)` as `POST /deposits`, so it still fetches the deposit from the vendor API. The webhook only says "go look", and `uq_vendor_payment_id` handles duplicates.
-4. Both apps share one secret: `fly secrets set WEBHOOK_SECRET=...`.
-5. Tests:
-   - valid signature → `200`, deposit recorded
-   - tampered body → `401`
-   - old timestamp → `401`
-   - same webhook twice → one deposit
+**Why:** with `POST /deposits`, the client has to report every deposit. In real systems the vendor sees incoming money first and pushes a notification. The webhook is a "thin event": it only says "go look", and payments fetches the real state from the vendor API. The webhook body is never trusted for amounts.
+
+Webhooks can arrive more than once, so the receiver must handle duplicates. `POST /deposits` stays as the manual fallback if a webhook is lost.
+
+The design reuses what's already there: the webhook inserts a pending `DEPOSIT` payment, and the existing worker finishes it. There's no new table and no new worker.
+
+#### A.1 Wire format (follows the Standard Webhooks spec)
+
+- `POST /webhooks/vendor`, body `{ "type": "payin.completed", "vendorPaymentId": "..." }`
+- Headers:
+  - `webhook-id: <evt_...>`: unique per event (used for logging)
+  - `webhook-timestamp: <epoch seconds>`
+  - `webhook-signature: v1,<base64(HMAC-SHA256(secret, id + "." + timestamp + "." + rawBody))>`
+
+#### A.2 mock-vendor (plays the vendor)
+
+After `POST /admin/deposits`, sign and send one `POST /webhooks/vendor` to `PAYMENT_WEBHOOK_URL`. If it fails, log it and move on: no retries. A real vendor would retry for hours or days; that's not your code to write.
+
+#### A.3 Entity changes
+
+- `Payment.amount` and `Payment.currency` become nullable. A pending deposit doesn't know them until `vendor.get` returns. They're set when the deposit completes.
+- A `@Check` keeps that safe: amount and currency may only be missing on a deposit in `PENDING` or `DECLINED`. Every other payment needs a positive amount and a currency.
+- Deposits get one new status in the shared `PaymentStatus` enum: `PENDING`, with `PENDING → COMPLETED | DECLINED`. The column, index and worker query stay as they are.
+  - Nothing moves *into* `PENDING` or `CREATED`, so each type stays on its own path: a deposit starts `PENDING` (or `COMPLETED` via the Milestone 5.5 flow), a withdrawal starts `CREATED`.
+  - `COMPLETED` and `DECLINED` are shared. `INITIATED → COMPLETED` is a valid move, so `Payment.completeDeposit(amount, currency)` checks `type == DEPOSIT` before `transitionTo(COMPLETED)`.
+- New on `Payment`: `newPendingDeposit(account, vendorPaymentId)` and `completeDeposit(amount, currency)`. `decline(reason)` works for both types.
+- `uq_vendor_payment_id` is the deduplication key: one deposit per vendor payment, whether it came from the webhook or from `POST /deposits`.
+
+#### A.4 payments: verify, insert, ack
+
+The endpoint does no business logic and never calls the vendor. A vendor call here would share the 10/min rate limiter and the circuit breaker, so a burst of webhooks would get throttled.
+
+1. A separate `SecurityFilterChain` for `/webhooks/**`: no HTTP Basic, CSRF off, stateless (server-to-server).
+   - **Not done yet:** the app has no Spring Security (Milestone 2's HTTP Basic was never added), so `/webhooks/vendor` is open like every other endpoint and the signature is its only protection. Add this chain together with Basic auth.
+2. Controller takes the raw bytes: `@RequestBody byte[] body` plus the three headers. Verify **before** parsing JSON:
+   - all three headers present, else `400`
+   - `|now - timestamp| <= 5 min`, **in both directions**, else `401` (prevents replays)
+   - recompute the HMAC and compare with `MessageDigest.isEqual` (constant time), else `401`
+3. Insert `Payment(type = DEPOSIT, status = PENDING, vendorPaymentId, nextAttemptAt = now)` and return `202`.
+   - A violation of `uq_vendor_payment_id` means a duplicate (repeated delivery, or already reported via `POST /deposits`): return `202` anyway.
+   - Unknown `type`: return `202` and ignore it.
+4. Log every verification failure with the remote IP and the `webhook-id`.
+5. **Moved to A.5**, so deposits keep being credited until the worker can finish `PENDING` ones. **`POST /deposits` becomes a thin manual trigger** with the same logic as the webhook, minus the signature check (it's behind HTTP Basic). It inserts the same `PENDING` deposit and returns `202` with the payment (also `202` on a duplicate). It no longer calls `vendor.get` or credits the account itself; the worker does that. It stays because mock-vendor sends each webhook only once: if payment is down at that moment, the client can report the deposit by hand. The response changes from `201`/`200` (Milestone 2) to `202`, and the client polls until it's credited. Add a `GET /deposits/{id}` (mirrors `GET /withdrawals/{id}`), or just watch the balance in `GET /accounts/me`.
+
+As built:
+
+- `WebhookVerifier` does step 2; `VendorWebhookController` stays thin and calls `DepositService.registerPending(vendorPaymentId)` for step 3 (the usual idempotent create: look up, `saveAndFlush` in `REQUIRES_NEW`, re-read on `DataIntegrityViolationException`).
+- Secret: `payment.webhook.secret` (`WEBHOOK_SECRET`). While it's empty, every webhook gets `503` and a warning is logged at startup.
+- A body that has a valid signature but isn't JSON, or has no `vendorPaymentId`, gets `400`.
+- The time window is checked against its two ends, not with `abs(now - timestamp)`, which overflows for extreme values.
+- `POST /deposits` still credits directly (Milestone 5.5), with one change: if it finds a `PENDING` deposit (the webhook came first), it reads the vendor and completes that deposit instead of replaying it. Otherwise a webhook-created deposit could never be credited before A.5. The completion (still `PENDING`? → `completeDeposit` + `AccountService.deposit`, one transaction) is the step the A.5 worker reuses.
+
+#### A.5 Worker changes
+
+The existing worker (Milestone 5.4) already has the back-off, `Throttled` handling, per-payment try/catch and the rule that vendor calls run outside transactions. It needs four changes:
+
+1. **Query:** also pick `DEPOSIT` rows in `PENDING`, not only withdrawals in `CREATED`, `HELD`, `INITIATED`.
+2. **One new step:**
+
+   | Type / status         | Step                          | On success (one transaction)                                                           | On failure                                                                                                                                                                             |
+   | --------------------- | ----------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `DEPOSIT` / `PENDING` | `vendor.get(vendorPaymentId)` | set `amount` and `currency`, `AccountService.deposit` (`DEPOSIT` entry), → `COMPLETED` | still `CREATED` at the vendor, or unavailable → `attempts++`, back off. Throttled → reschedule, no `attempts++`. Not `PAYIN`, wrong currency, unknown id → `DECLINED` with `lastError` |
+
+3. **Name:** rename `WithdrawalWorker` to `PaymentWorker`, with a `switch` on type and status choosing the step.
+4. **Thin `POST /deposits`** (moved here from A.4 item 5): once the worker finishes `PENDING` deposits, switch `POST /deposits` to `registerPending` + `202`, and add `GET /deposits/{id}`. Do it in the same change as the worker step, so there's never a version where deposits aren't credited.
+
+#### A.6 Config
+
+- Both apps share the secret: `fly secrets set WEBHOOK_SECRET=...`.
+- `PAYMENT_WEBHOOK_URL` on mock-vendor.
+
+#### A.7 Tests
+
+- valid signature → `202`, then `worker.tick()` → deposit `COMPLETED`, balance credited, one `DEPOSIT` ledger entry
+- tampered body → `401`, no payment row
+- timestamp 6 min old → `401`; 6 min in the future → `401`
+- same webhook twice → `202` both times, one payment, one deposit
+- webhook plus `POST /deposits` for the same payment → one deposit
+- vendor down during `vendor.get` → stays `PENDING`; vendor up → `COMPLETED`
+- vendor returns a `PAYOUT`, or the wrong currency → `DECLINED`, no ledger entry
+
+#### A.8 Later, if you want more
+
+- Sender retries with an outbox in mock-vendor (re-sign each attempt, same `webhook-id`).
+- A reconciliation job that lists vendor payins and registers missing ones, so lost webhooks are recovered automatically.
+- Secret rotation: accept several space-separated signatures, signed with the current and previous secret.
+- Lower latency: an `@Async` `@TransactionalEventListener` that processes the deposit right after the insert commits, with the worker kept as the fallback. It runs on another thread, so it needs `@Version` protection against the worker picking the same row.
 
 ### B. PostgreSQL + Flyway
 

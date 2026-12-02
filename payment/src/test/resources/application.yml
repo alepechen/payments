@@ -5,3 +5,4 @@ spring:
     hibernate.ddl-auto: create-drop
 payment:
   worker.enabled: false
+  webhook.secret: test-webhook-secret
