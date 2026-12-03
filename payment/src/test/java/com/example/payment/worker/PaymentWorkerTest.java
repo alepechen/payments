@@ -3,21 +3,26 @@ package com.example.payment.worker;
 import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.PaymentType;
 import com.example.payment.domain.PaymentStatus;
 import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
 import com.example.payment.service.AccountQueryService;
 import com.example.payment.service.DepositService;
+import com.example.payment.service.RetryService;
 import com.example.payment.service.WithdrawalService;
 import com.example.payment.vendor.FakeVendorGateway;
+import com.example.payment.vendor.VendorResult;
+import com.example.vendor.api.VendorPayment;
+import com.example.vendor.api.VendorPaymentStatus;
+import com.example.vendor.api.VendorPaymentType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -40,23 +45,25 @@ import static org.mockito.Mockito.doThrow;
  */
 @SpringBootTest
 @Import(FakeVendorGateway.Config.class)
-class PayoutWorkerTest {
+class PaymentWorkerTest {
 
     private static final Set<PaymentStatus> IN_FLIGHT =
-            Set.of(PaymentStatus.CREATED, PaymentStatus.HELD, PaymentStatus.INITIATED);
+            Set.of(PaymentStatus.PENDING, PaymentStatus.CREATED, PaymentStatus.HELD, PaymentStatus.INITIATED);
 
-    @Autowired PayoutWorker worker;
+    @Autowired PaymentWorker worker;
     @Autowired FakeVendorGateway vendor;
     @Autowired DepositService deposits;
     @MockitoSpyBean WithdrawalService withdrawals;     // real, except where a test stubs it
+    @MockitoSpyBean RetryService retries;
     @Autowired AccountQueryService accounts;
     @Autowired PaymentRepository payments;
     @Autowired LedgerEntryRepository ledger;
+    @Autowired TransactionTemplate tx;
 
     @BeforeEach
     void setUp() {
         vendor.reset();
-        drainDueWithdrawals();
+        drainDuePayments();
         vendor.reset();
     }
 
@@ -68,7 +75,9 @@ class PayoutWorkerTest {
         // deposit 1000
         String payinId = "payin-" + UUID.randomUUID();
         vendor.givenPayin(payinId, 1000, "USD");
-        Payment deposit = deposits.register(payinId).payment();
+        Payment deposit = deposits.registerPending(payinId).payment();
+        worker.tick();                                                  // PENDING -> COMPLETED: balance + 1000
+        assertThat(reload(deposit.getId()).getStatus()).isEqualTo(PaymentStatus.COMPLETED);
 
         // withdraw 100
         UUID id = withdrawals.create(
@@ -113,7 +122,8 @@ class PayoutWorkerTest {
     void crashAfterCreatePayoutIsRecoveredOnNextTick() {
         String payinId = "payin-" + UUID.randomUUID();
         vendor.givenPayin(payinId, 1000, "USD");
-        deposits.register(payinId);
+        deposits.registerPending(payinId);
+        worker.tick();                                                  // deposit credited
         UUID id = withdrawals.create(
                 new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 100, "USD")).payment().getId();
         long heldBefore = accounts.current().getHeld();
@@ -124,7 +134,7 @@ class PayoutWorkerTest {
         // the save after the vendor call dies once; a crashed process records nothing either
         doThrow(new IllegalStateException("simulated crash")).doCallRealMethod()
                 .when(withdrawals).markInitiated(any(), any());
-        doNothing().when(withdrawals).recordFailure(any(), any());
+        doNothing().when(retries).recordFailure(any(), any());
 
         worker.tick();                                                  // vendor OK, save fails
         assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.HELD);
@@ -140,17 +150,83 @@ class PayoutWorkerTest {
         assertThat(entriesFor(id)).containsExactly(HOLD);
     }
 
-    /** Runs leftovers from other test classes to a terminal state, so ticks below touch only our payment. */
-    private void drainDueWithdrawals() {
+    @Test
+    void pendingDepositIsCreditedByTheWorker() {
+        long balanceBefore = accounts.current().getBalance();
+        String payinId = "payin-" + UUID.randomUUID();
+        vendor.givenPayin(payinId, 700, "USD");
+        UUID id = deposits.registerPending(payinId).payment().getId();
+
+        worker.tick();
+
+        Payment deposit = reload(id);
+        assertThat(deposit.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
+        assertThat(deposit.getAmount()).isEqualTo(700);
+        assertThat(accounts.current().getBalance()).isEqualTo(balanceBefore + 700);
+        assertThat(entriesFor(id)).containsExactly(DEPOSIT);
+
+        worker.tick();                                                  // terminal: no second vendor read
+        assertThat(vendor.getCalls()).containsExactly(payinId);
+    }
+
+    @Test
+    void depositWaitsOutAVendorOutage() {
+        long balanceBefore = accounts.current().getBalance();
+        String payinId = "payin-" + UUID.randomUUID();
+        vendor.givenPayin(payinId, 700, "USD");
+        vendor.onGet(new VendorResult.Retryable<>("503 Service Unavailable"));
+        UUID id = deposits.registerPending(payinId).payment().getId();
+
+        worker.tick();                                                  // vendor down: back off
+        Payment waiting = reload(id);
+        assertThat(waiting.getStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(waiting.getAttempts()).isEqualTo(1);
+        assertThat(waiting.getNextAttemptAt()).isAfter(Instant.now());
+
+        worker.tick();                                                  // not due yet: untouched
+        assertThat(vendor.getCalls()).hasSize(1);
+
+        makeDueNow(id);
+        worker.tick();                                                  // vendor back up
+        assertThat(reload(id).getStatus()).isEqualTo(PaymentStatus.COMPLETED);
+        assertThat(accounts.current().getBalance()).isEqualTo(balanceBefore + 700);
+    }
+
+    @Test
+    void depositOfAPayoutOrInAnotherCurrencyIsDeclinedWithoutMovingMoney() {
+        long balanceBefore = accounts.current().getBalance();
+        String payoutId = "payout-" + UUID.randomUUID();
+        vendor.given(new VendorPayment(payoutId, UUID.randomUUID(), VendorPaymentType.PAYOUT,
+                VendorPaymentStatus.COMPLETED, 700, "USD"));
+        String eurId = "payin-" + UUID.randomUUID();
+        vendor.givenPayin(eurId, 700, "EUR");
+        UUID payout = deposits.registerPending(payoutId).payment().getId();
+        UUID eur = deposits.registerPending(eurId).payment().getId();
+
+        worker.tick();
+
+        assertThat(reload(payout).getStatus()).isEqualTo(PaymentStatus.DECLINED);
+        assertThat(reload(eur).getStatus()).isEqualTo(PaymentStatus.DECLINED);
+        assertThat(entriesFor(payout)).isEmpty();
+        assertThat(entriesFor(eur)).isEmpty();
+        assertThat(accounts.current().getBalance()).isEqualTo(balanceBefore);
+    }
+
+    /** Skips the back-off, so a test doesn't have to wait for nextAttemptAt. */
+    private void makeDueNow(UUID id) {
+        tx.executeWithoutResult(s -> payments.findById(id).orElseThrow().deferUntil(Instant.now(), "test: due now"));
+    }
+
+    /** Runs leftovers from other test classes to a terminal state, so ticks below touch only our payments. */
+    private void drainDuePayments() {
         for (int i = 0; i < 100 && !due().isEmpty(); i++) {
             worker.tick();
         }
-        assertThat(due()).as("withdrawals left over by other tests").isEmpty();
+        assertThat(due()).as("payments left over by other tests").isEmpty();
     }
 
     private List<Payment> due() {
-        return payments.findTop10ByTypeAndStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
-                PaymentType.WITHDRAWAL, IN_FLIGHT, Instant.now());
+        return payments.findTop10ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(IN_FLIGHT, Instant.now());
     }
 
     private Payment reload(UUID id) {

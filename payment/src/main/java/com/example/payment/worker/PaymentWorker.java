@@ -1,10 +1,9 @@
 package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
-import com.example.payment.domain.PaymentType;
 import com.example.payment.domain.PaymentStatus;
 import com.example.payment.repository.PaymentRepository;
-import com.example.payment.service.WithdrawalService;
+import com.example.payment.service.RetryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -16,20 +15,24 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Moves due payments one step per tick: withdrawals through CREATED, HELD, INITIATED and deposits through
+ * PENDING. The handler is chosen by status, since every non-terminal status belongs to exactly one type.
+ */
 @Component
-class PayoutWorker {
+class PaymentWorker {
 
-    private static final Logger log = LoggerFactory.getLogger(PayoutWorker.class);
+    private static final Logger log = LoggerFactory.getLogger(PaymentWorker.class);
 
     private final PaymentRepository paymentRepository;
-    private final WithdrawalService withdrawalService;
+    private final RetryService retries;
     private final Map<PaymentStatus, StatusHandler> handlers = new EnumMap<>(PaymentStatus.class);
     private Instant pausedUntil = Instant.EPOCH;   // only the scheduler thread touches this
 
-    PayoutWorker(PaymentRepository paymentRepository, WithdrawalService withdrawalService,
+    PaymentWorker(PaymentRepository paymentRepository, RetryService retries,
                  List<StatusHandler> statusHandlers) {
         this.paymentRepository = paymentRepository;
-        this.withdrawalService = withdrawalService;
+        this.retries = retries;
         for (StatusHandler h : statusHandlers) {
             if (handlers.put(h.status(), h) != null) {
                 throw new IllegalStateException("More than one handler for status " + h.status());
@@ -44,8 +47,8 @@ class PayoutWorker {
             return;                                                                  // vendor throttled us: wait it out
         }
         List<Payment> due = paymentRepository
-                .findTop10ByTypeAndStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
-                        PaymentType.WITHDRAWAL, handlers.keySet(), now);   // snapshot, no transaction held
+                .findTop10ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
+                        handlers.keySet(), now);                               // snapshot, no transaction held
         for (Payment p : due) {
             try {
                 if (step(p) instanceof StepResult.Throttled t) {
@@ -66,7 +69,7 @@ class PayoutWorker {
 
     private void recordFailure(Payment p, Exception cause) {
         try {
-            withdrawalService.recordFailure(p.getId(), String.valueOf(cause.getMessage()));
+            retries.recordFailure(p.getId(), String.valueOf(cause.getMessage()));
         } catch (Exception e) {
             log.error("payment={} could not record failure", p.getId(), e);          // still must not stop the loop
         }
@@ -76,6 +79,10 @@ class PayoutWorker {
         StatusHandler handler = handlers.get(p.getStatus());
         if (handler == null) {
             throw new IllegalStateException("No handler for status " + p.getStatus());
+        }
+        if (handler.type() != p.getType()) {
+            throw new IllegalStateException("%s payment in status %s, which belongs to %s"
+                    .formatted(p.getType(), p.getStatus(), handler.type()));
         }
         return handler.handle(p);
     }

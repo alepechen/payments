@@ -2,8 +2,9 @@ package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
+import com.example.payment.domain.PaymentType;
 import com.example.payment.service.AccountService;
-import com.example.payment.service.WithdrawalService;
+import com.example.payment.service.RetryService;
 import com.example.payment.vendor.VendorGateway;
 import com.example.payment.vendor.VendorResult;
 import com.example.vendor.api.VendorPayment;
@@ -14,12 +15,17 @@ class InitiatedStatusHandler implements StatusHandler {
 
     private final VendorGateway vendor;
     private final AccountService accountService;
-    private final WithdrawalService withdrawalService;
+    private final RetryService retries;
 
-    InitiatedStatusHandler(VendorGateway vendor, AccountService accountService, WithdrawalService withdrawalService) {
+    InitiatedStatusHandler(VendorGateway vendor, AccountService accountService, RetryService retries) {
         this.vendor = vendor;
         this.accountService = accountService;
-        this.withdrawalService = withdrawalService;
+        this.retries = retries;
+    }
+
+    @Override
+    public PaymentType type() {
+        return PaymentType.WITHDRAWAL;
     }
 
     @Override
@@ -40,11 +46,11 @@ class InitiatedStatusHandler implements StatusHandler {
                 yield StepResult.DONE;
             }
             case VendorResult.Retryable<VendorPayment> r -> {
-                withdrawalService.scheduleRetry(p.getId(), r.reason());                   // no attempt limit here
+                retries.scheduleRetry(p.getId(), r.reason());                   // no attempt limit here
                 yield StepResult.DONE;
             }
             case VendorResult.Throttled<VendorPayment> t -> {
-                withdrawalService.deferRetry(p.getId(), t.retryAfter(), t.reason());
+                retries.deferRetry(p.getId(), t.retryAfter(), t.reason());
                 yield new StepResult.Throttled(t.retryAfter());
             }
         };

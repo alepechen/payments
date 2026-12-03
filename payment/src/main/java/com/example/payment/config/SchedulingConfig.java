@@ -5,7 +5,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * Turns on the {@code @Scheduled} payout worker. Off in tests ({@code payment.worker.enabled: false}),
+ * Turns on the {@code @Scheduled} payment worker. Off in tests ({@code payment.worker.enabled: false}),
  * where ticks are driven by hand.
  */
 @Configuration

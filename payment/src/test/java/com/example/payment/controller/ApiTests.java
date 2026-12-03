@@ -1,7 +1,6 @@
 package com.example.payment.controller;
 
 import com.example.payment.vendor.FakeVendorGateway;
-import com.example.payment.vendor.VendorResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +14,7 @@ import com.jayway.jsonpath.JsonPath;
 
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -105,42 +105,34 @@ class ApiTests {
     }
 
     @Test
-    void depositIsCreatedThenReplayed() throws Exception {
+    void depositIsAcceptedAsPendingThenReplayed() throws Exception {
         String vendorId = "payin-" + UUID.randomUUID();
-        vendor.givenPayin(vendorId, 500, "USD");
         String body = """
                 {"vendorPaymentId":"%s"}""".formatted(vendorId);
 
         String first = mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isCreated())
+                .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.type").value("DEPOSIT"))
-                .andExpect(jsonPath("$.status").value("COMPLETED"))
-                .andExpect(jsonPath("$.amount").value(500))
+                .andExpect(jsonPath("$.status").value("PENDING"))
+                .andExpect(jsonPath("$.amount").doesNotExist())
                 .andReturn().getResponse().getContentAsString();
         String id = JsonPath.read(first, "$.id");
 
         mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isOk())
+                .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", "/deposits/" + id))
                 .andExpect(jsonPath("$.id").value(id));
+        assertThat(vendor.getCalls()).isEmpty();                       // the worker reads the vendor, not the API
+
+        mvc.perform(get("/deposits/" + id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(id))
+                .andExpect(jsonPath("$.status").value("PENDING"));
     }
 
     @Test
-    void unknownDepositIsUnprocessable() throws Exception {
-        mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"vendorPaymentId":"payin-%s"}""".formatted(UUID.randomUUID())))
-                .andExpect(status().isUnprocessableEntity());
-    }
-
-    @Test
-    void throttledVendorIsServiceUnavailableWithRetryAfter() throws Exception {
-        vendor.onGet(new VendorResult.Throttled<>(java.time.Duration.ofSeconds(30), "429"));
-
-        mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"vendorPaymentId":"payin-%s"}""".formatted(UUID.randomUUID())))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(header().string("Retry-After", "30"));
+    void unknownDepositIsNotFound() throws Exception {
+        mvc.perform(get("/deposits/" + UUID.randomUUID())).andExpect(status().isNotFound());
     }
 
     @Test

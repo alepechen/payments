@@ -2,7 +2,9 @@ package com.example.payment.worker;
 
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
+import com.example.payment.domain.PaymentType;
 import com.example.payment.service.AccountService;
+import com.example.payment.service.RetryService;
 import com.example.payment.service.WithdrawalService;
 import com.example.payment.vendor.VendorGateway;
 import com.example.payment.vendor.VendorResult;
@@ -17,11 +19,19 @@ class HeldStatusHandler implements StatusHandler {
     private final VendorGateway vendor;
     private final AccountService accountService;
     private final WithdrawalService withdrawalService;
+    private final RetryService retries;
 
-    HeldStatusHandler(VendorGateway vendor, AccountService accountService, WithdrawalService withdrawalService) {
+    HeldStatusHandler(VendorGateway vendor, AccountService accountService, WithdrawalService withdrawalService,
+                      RetryService retries) {
         this.vendor = vendor;
         this.accountService = accountService;
         this.withdrawalService = withdrawalService;
+        this.retries = retries;
+    }
+
+    @Override
+    public PaymentType type() {
+        return PaymentType.WITHDRAWAL;
     }
 
     @Override
@@ -45,12 +55,12 @@ class HeldStatusHandler implements StatusHandler {
                 if (p.getAttempts() + 1 >= MAX_ATTEMPTS) {
                     accountService.release(p.getId());                                    // out of attempts: cancel the hold
                 } else {
-                    withdrawalService.scheduleRetry(p.getId(), r.reason());               // tx: attempts++, back off
+                    retries.scheduleRetry(p.getId(), r.reason());               // tx: attempts++, back off
                 }
                 yield StepResult.DONE;
             }
             case VendorResult.Throttled<VendorPayment> t -> {
-                withdrawalService.deferRetry(p.getId(), t.retryAfter(), t.reason());      // tx: no attempt counted
+                retries.deferRetry(p.getId(), t.retryAfter(), t.reason());      // tx: no attempt counted
                 yield new StepResult.Throttled(t.retryAfter());
             }
         };

@@ -1,13 +1,13 @@
 package com.example.payment.controller;
 
-import com.example.payment.domain.LedgerEntry;
-import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
 import com.example.payment.domain.PaymentType;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
+import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.service.AccountQueryService;
+import com.example.payment.service.WithdrawalService;
 import com.example.payment.vendor.FakeVendorGateway;
 import com.example.vendor.api.VendorPaths;
 import com.example.vendor.api.WebhookSignature;
@@ -21,6 +21,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -45,6 +46,8 @@ class VendorWebhookControllerTest {
     @Autowired PaymentRepository payments;
     @Autowired LedgerEntryRepository ledger;
     @Autowired AccountQueryService accounts;
+    @Autowired WithdrawalService withdrawals;
+    @Autowired TransactionTemplate tx;
 
     String vendorId;
 
@@ -145,34 +148,35 @@ class VendorWebhookControllerTest {
     }
 
     @Test
-    void webhookAfterManualRegistrationKeepsTheCompletedDeposit() throws Exception {
-        vendor.givenPayin(vendorId, 700, "USD");
-        registerManually().andExpect(status().isCreated());
-        long before = balance();
+    void webhookAndManualReportOfTheSamePaymentGiveOneDeposit() throws Exception {
+        registerManually().andExpect(status().isAccepted());
+        UUID id = payments.findByVendorPaymentId(vendorId).orElseThrow().getId();
 
         send(payinCompleted(vendorId)).andExpect(status().isAccepted());
+        registerManually().andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(id.toString()));
 
-        Payment deposit = payments.findByVendorPaymentId(vendorId).orElseThrow();
-        assertThat(deposit.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
-        assertThat(balance()).isEqualTo(before);
+        assertThat(payments.findByVendorPaymentId(vendorId).orElseThrow().getId()).isEqualTo(id);
+        assertThat(vendor.getCalls()).isEmpty();
     }
 
     @Test
-    void manualRegistrationCompletesAPendingDepositOnce() throws Exception {
-        vendor.givenPayin(vendorId, 700, "USD");
-        send(payinCompleted(vendorId)).andExpect(status().isAccepted());
-        UUID id = payments.findByVendorPaymentId(vendorId).orElseThrow().getId();
-        long before = balance();
+    void webhookForAWithdrawalsVendorIdIsAcceptedAndIgnored() throws Exception {
+        String payoutId = "payout-" + UUID.randomUUID();
+        UUID withdrawal = withdrawals.create(
+                new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 1, "USD")).payment().getId();
+        tx.executeWithoutResult(s -> {
+            Payment p = payments.findById(withdrawal).orElseThrow();
+            p.transitionTo(PaymentStatus.HELD);
+            p.markInitiated(payoutId);
+            p.transitionTo(PaymentStatus.DECLINED);            // terminal, so no worker test picks it up
+        });
 
-        registerManually().andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(id.toString()))
-                .andExpect(jsonPath("$.status").value("COMPLETED"))
-                .andExpect(jsonPath("$.amount").value(700));
-        registerManually().andExpect(status().isOk());
+        send(payinCompleted(payoutId)).andExpect(status().isAccepted());
 
-        assertThat(balance()).isEqualTo(before + 700);
-        assertThat(ledger.findByPaymentId(id)).extracting(LedgerEntry::getEntryType)
-                .containsExactly(LedgerEntryType.DEPOSIT);
+        Payment unchanged = payments.findByVendorPaymentId(payoutId).orElseThrow();
+        assertThat(unchanged.getId()).isEqualTo(withdrawal);
+        assertThat(unchanged.getType()).isEqualTo(PaymentType.WITHDRAWAL);
     }
 
     // --- helpers ---

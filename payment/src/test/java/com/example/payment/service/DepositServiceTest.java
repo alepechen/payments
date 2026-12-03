@@ -2,25 +2,23 @@ package com.example.payment.service;
 
 import com.example.payment.domain.LedgerEntry;
 import com.example.payment.domain.LedgerEntryType;
-import com.example.payment.domain.PaymentType;
+import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
+import com.example.payment.domain.PaymentType;
 import com.example.payment.dto.CreateResult;
+import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.exception.InvalidDepositException;
-import com.example.payment.exception.VendorUnavailableException;
+import com.example.payment.exception.NotFoundException;
 import com.example.payment.repository.LedgerEntryRepository;
 import com.example.payment.repository.PaymentRepository;
 import com.example.payment.vendor.FakeVendorGateway;
-import com.example.payment.vendor.VendorResult;
-import com.example.vendor.api.VendorPayment;
-import com.example.vendor.api.VendorPaymentStatus;
-import com.example.vendor.api.VendorPaymentType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -33,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
+ * Registration and the two worker outcomes. The vendor-reading step is tested in PendingDepositHandlerTest.
  * Not @Transactional: the concurrent test needs real, separate transactions. Uses unique vendor ids
  * instead of cleanup, and compares balances before/after because other tests share the account.
  */
@@ -41,10 +40,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DepositServiceTest {
 
     @Autowired DepositService deposits;
+    @Autowired WithdrawalService withdrawals;
     @Autowired FakeVendorGateway vendor;
     @Autowired AccountQueryService accounts;
     @Autowired PaymentRepository payments;
     @Autowired LedgerEntryRepository ledger;
+    @Autowired TransactionTemplate tx;
 
     String vendorId;
 
@@ -55,71 +56,42 @@ class DepositServiceTest {
     }
 
     @Test
-    void completedPayinIsCredited() {
-        vendor.givenPayin(vendorId, 1000, "USD");
+    void registerPendingRecordsADepositWithoutCallingTheVendorOrMovingMoney() {
         long before = balance();
 
-        CreateResult result = deposits.register(vendorId);
+        CreateResult result = deposits.registerPending(vendorId);
 
         assertThat(result.created()).isTrue();
         assertThat(result.payment().getType()).isEqualTo(PaymentType.DEPOSIT);
-        assertThat(result.payment().getStatus()).isEqualTo(PaymentStatus.COMPLETED);
-        assertThat(result.payment().getAmount()).isEqualTo(1000);
-        assertThat(balance()).isEqualTo(before + 1000);
-        assertThat(entriesFor(vendorId)).containsExactly(LedgerEntryType.DEPOSIT);
+        assertThat(result.payment().getStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(result.payment().getAmount()).isNull();
+        assertThat(balance()).isEqualTo(before);
+        assertThat(entriesFor(vendorId)).isEmpty();
+        assertThat(vendor.getCalls()).isEmpty();
     }
 
     @Test
-    void sameVendorIdTwiceIsCreditedOnce() {
-        vendor.givenPayin(vendorId, 1000, "USD");
-        long before = balance();
-
-        CreateResult first = deposits.register(vendorId);
-        CreateResult second = deposits.register(vendorId);
+    void registerPendingTwiceReturnsTheSameDeposit() {
+        CreateResult first = deposits.registerPending(vendorId);
+        CreateResult second = deposits.registerPending(vendorId);
 
         assertThat(second.created()).isFalse();
         assertThat(second.payment().getId()).isEqualTo(first.payment().getId());
-        assertThat(vendor.getCalls()).hasSize(1);                         // repeat served from the DB
-        assertThat(balance()).isEqualTo(before + 1000);
-        assertThat(entriesFor(vendorId)).containsExactly(LedgerEntryType.DEPOSIT);
     }
 
     @Test
-    void concurrentRegistrationsCreditOnce() throws Exception {
-        vendor.givenPayin(vendorId, 1000, "USD");
-        long before = balance();
-        int threads = 10;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        CountDownLatch ready = new CountDownLatch(threads);
-        CountDownLatch go = new CountDownLatch(1);
-        try {
-            List<Future<CreateResult>> futures = new ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                futures.add(pool.submit(() -> {
-                    ready.countDown();
-                    go.await();
-                    return deposits.register(vendorId);
-                }));
-            }
-            ready.await();
-            go.countDown();
+    void registerPendingReturnsAFinishedDepositAsIs() {
+        UUID id = deposits.registerPending(vendorId).payment().getId();
+        deposits.complete(id, 1000, "USD");
 
-            List<CreateResult> results = new ArrayList<>();
-            for (Future<CreateResult> f : futures) {
-                results.add(f.get());
-            }
+        CreateResult again = deposits.registerPending(vendorId);
 
-            assertThat(results).extracting(r -> r.payment().getId()).containsOnly(results.get(0).payment().getId());
-            assertThat(results).filteredOn(CreateResult::created).hasSize(1);
-            assertThat(balance()).isEqualTo(before + 1000);
-            assertThat(entriesFor(vendorId)).containsExactly(LedgerEntryType.DEPOSIT);
-        } finally {
-            pool.shutdownNow();
-        }
+        assertThat(again.created()).isFalse();
+        assertThat(again.payment().getStatus()).isEqualTo(PaymentStatus.COMPLETED);
     }
 
     @Test
-    void concurrentWebhookDeliveriesInsertOnePendingDeposit() throws Exception {
+    void concurrentRegistrationsInsertOnePendingDeposit() throws Exception {
         long before = balance();
         int threads = 10;
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -154,62 +126,63 @@ class DepositServiceTest {
     }
 
     @Test
-    void payoutIsNotADeposit() {
-        vendor.given(new VendorPayment(vendorId, UUID.randomUUID(), VendorPaymentType.PAYOUT,
-                VendorPaymentStatus.COMPLETED, 1000, "USD"));
+    void aWithdrawalsVendorIdIsNotADeposit() {
+        // give a withdrawal a vendor payment id, as the worker does after createPayout
+        UUID withdrawal = withdrawals.create(
+                new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 1, "USD")).payment().getId();
+        tx.executeWithoutResult(s -> {
+            Payment p = payments.findById(withdrawal).orElseThrow();
+            p.transitionTo(PaymentStatus.HELD);
+            p.markInitiated(vendorId);
+            p.transitionTo(PaymentStatus.DECLINED);            // terminal, so no worker test picks it up
+        });
 
-        assertRejectedAndNothingWritten("not a payin");
+        assertThatThrownBy(() -> deposits.registerPending(vendorId))
+                .isInstanceOf(InvalidDepositException.class)
+                .hasMessageContaining("belongs to a withdrawal");
     }
 
     @Test
-    void payinNotCompletedIsRejected() {
-        vendor.given(new VendorPayment(vendorId, null, VendorPaymentType.PAYIN,
-                VendorPaymentStatus.CREATED, 1000, "USD"));
-
-        assertRejectedAndNothingWritten("not COMPLETED");
-    }
-
-    @Test
-    void payinInOtherCurrencyIsRejected() {
-        vendor.givenPayin(vendorId, 1000, "EUR");
-
-        assertRejectedAndNothingWritten("account is in USD");
-    }
-
-    @Test
-    void unknownVendorPaymentIsRejected() {
-        assertRejectedAndNothingWritten("not found");                    // fake returns Rejected(404)
-    }
-
-    @Test
-    void vendorDownIsUnavailable() {
-        vendor.onGet(new VendorResult.Retryable<>("503 Service Unavailable"));
-
-        assertThatThrownBy(() -> deposits.register(vendorId))
-                .isInstanceOf(VendorUnavailableException.class)
-                .extracting(e -> ((VendorUnavailableException) e).retryAfter()).isNull();
-        assertThat(payments.findByVendorPaymentId(vendorId)).isEmpty();
-    }
-
-    @Test
-    void vendorThrottledIsUnavailableWithRetryAfter() {
-        vendor.onGet(new VendorResult.Throttled<>(Duration.ofSeconds(30), "429 Too Many Requests"));
-
-        assertThatThrownBy(() -> deposits.register(vendorId))
-                .isInstanceOf(VendorUnavailableException.class)
-                .extracting(e -> ((VendorUnavailableException) e).retryAfter()).isEqualTo(Duration.ofSeconds(30));
-        assertThat(payments.findByVendorPaymentId(vendorId)).isEmpty();
-    }
-
-    private void assertRejectedAndNothingWritten(String messagePart) {
+    void completeCreditsOnceEvenIfCalledTwice() {
+        UUID id = deposits.registerPending(vendorId).payment().getId();
         long before = balance();
 
-        assertThatThrownBy(() -> deposits.register(vendorId))
-                .isInstanceOf(InvalidDepositException.class)
-                .hasMessageContaining(messagePart);
+        deposits.complete(id, 1000, "USD");
+        deposits.complete(id, 1000, "USD");                    // a stale second worker step: no-op
 
-        assertThat(payments.findByVendorPaymentId(vendorId)).isEmpty();
+        Payment deposit = payments.findById(id).orElseThrow();
+        assertThat(deposit.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
+        assertThat(deposit.getAmount()).isEqualTo(1000);
+        assertThat(deposit.getCurrency()).isEqualTo("USD");
+        assertThat(balance()).isEqualTo(before + 1000);
+        assertThat(entriesFor(vendorId)).containsExactly(LedgerEntryType.DEPOSIT);
+    }
+
+    @Test
+    void declineCreditsNothingAndIsFinal() {
+        UUID id = deposits.registerPending(vendorId).payment().getId();
+        long before = balance();
+
+        deposits.decline(id, "not a payin");
+        deposits.complete(id, 1000, "USD");                    // too late: no longer PENDING
+
+        Payment deposit = payments.findById(id).orElseThrow();
+        assertThat(deposit.getStatus()).isEqualTo(PaymentStatus.DECLINED);
+        assertThat(deposit.getLastError()).isEqualTo("not a payin");
+        assertThat(deposit.getAmount()).isNull();
         assertThat(balance()).isEqualTo(before);
+        assertThat(entriesFor(vendorId)).isEmpty();
+    }
+
+    @Test
+    void getFindsDepositsOnly() {
+        UUID id = deposits.registerPending(vendorId).payment().getId();
+        assertThat(deposits.get(id).getId()).isEqualTo(id);
+
+        UUID withdrawal = withdrawals.create(
+                new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 1, "USD")).payment().getId();
+        assertThatThrownBy(() -> deposits.get(withdrawal)).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> deposits.get(UUID.randomUUID())).isInstanceOf(NotFoundException.class);
     }
 
     private long balance() {

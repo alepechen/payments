@@ -3,7 +3,6 @@ package com.example.payment.repository;
 import com.example.payment.domain.Payment;
 import org.springframework.data.jpa.repository.JpaRepository;
 
-import com.example.payment.domain.PaymentType;
 import com.example.payment.domain.PaymentStatus;
 
 import java.time.Instant;
@@ -17,6 +16,7 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     Optional<Payment> findByVendorPaymentId(String vendorPaymentId);
 
-    List<Payment> findTop10ByTypeAndStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
-            PaymentType type, Collection<PaymentStatus> statuses, Instant now);
+    /** Due payments for the worker. No type filter: every non-terminal status belongs to one type. */
+    List<Payment> findTop10ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
+            Collection<PaymentStatus> statuses, Instant now);
 }

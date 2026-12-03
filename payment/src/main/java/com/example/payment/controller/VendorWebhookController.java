@@ -1,6 +1,7 @@
 package com.example.payment.controller;
 
 import com.example.payment.dto.CreateResult;
+import com.example.payment.exception.InvalidDepositException;
 import com.example.payment.service.DepositService;
 import com.example.payment.webhook.WebhookVerifier;
 import com.example.vendor.api.VendorPaths;
@@ -74,7 +75,13 @@ class VendorWebhookController {
             return problem(HttpStatus.BAD_REQUEST, "vendorPaymentId is required");
         }
 
-        CreateResult result = deposits.registerPending(event.vendorPaymentId());
+        CreateResult result;
+        try {
+            result = deposits.registerPending(event.vendorPaymentId());
+        } catch (InvalidDepositException e) {
+            log.warn("webhook {} ignored: {}", id, e.getMessage());                    // e.g. a payout's id
+            return ResponseEntity.accepted().build();
+        }
         log.info("webhook {} {} for {}: payment={} {}", id, event.type(), event.vendorPaymentId(),
                 result.payment().getId(), result.created() ? "created" : "duplicate");
         return ResponseEntity.accepted().build();

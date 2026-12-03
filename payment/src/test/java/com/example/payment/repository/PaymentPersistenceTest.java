@@ -3,7 +3,6 @@ package com.example.payment.repository;
 import com.example.payment.domain.Account;
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
-import com.example.payment.domain.PaymentType;
 import com.example.payment.service.AccountQueryService;
 import com.example.payment.vendor.FakeVendorGateway;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,8 +14,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,16 +53,6 @@ class PaymentPersistenceTest {
         assertThat(completed.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
         assertThat(completed.getAmount()).isEqualTo(1000);
         assertThat(completed.getCurrency()).isEqualTo("USD");
-    }
-
-    @Test
-    void pendingDepositIsDueForTheWorker() {
-        UUID id = payments.saveAndFlush(Payment.newPendingDeposit(account, vendorId)).getId();
-
-        List<Payment> due = payments.findTop10ByTypeAndStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(
-                PaymentType.DEPOSIT, List.of(PaymentStatus.PENDING), Instant.now().plusSeconds(1));
-
-        assertThat(due).extracting(Payment::getId).contains(id);
     }
 
     @Test

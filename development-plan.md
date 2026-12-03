@@ -504,6 +504,8 @@ The policies are built in code in `VendorResilienceConfig` (no Resilience4j star
 
 ### 5.5 Deposits (real implementation)
 
+> Replaced by upgrade A: `POST /deposits` now only records a `PENDING` deposit, and the worker does steps 1–3 (see A.5).
+
 `POST /deposits { vendorPaymentId }`:
 
 1. Call `vendor.get(vendorPaymentId)`, outside a transaction.
@@ -582,7 +584,7 @@ The endpoint does no business logic and never calls the vendor. A vendor call he
    - A violation of `uq_vendor_payment_id` means a duplicate (repeated delivery, or already reported via `POST /deposits`): return `202` anyway.
    - Unknown `type`: return `202` and ignore it.
 4. Log every verification failure with the remote IP and the `webhook-id`.
-5. **Moved to A.5**, so deposits keep being credited until the worker can finish `PENDING` ones. **`POST /deposits` becomes a thin manual trigger** with the same logic as the webhook, minus the signature check (it's behind HTTP Basic). It inserts the same `PENDING` deposit and returns `202` with the payment (also `202` on a duplicate). It no longer calls `vendor.get` or credits the account itself; the worker does that. It stays because mock-vendor sends each webhook only once: if payment is down at that moment, the client can report the deposit by hand. The response changes from `201`/`200` (Milestone 2) to `202`, and the client polls until it's credited. Add a `GET /deposits/{id}` (mirrors `GET /withdrawals/{id}`), or just watch the balance in `GET /accounts/me`.
+5. **Done in A.5**, together with the worker step, so deposits were never left uncredited. **`POST /deposits` becomes a thin manual trigger** with the same logic as the webhook, minus the signature check (it's behind HTTP Basic). It inserts the same `PENDING` deposit and returns `202` with the payment (also `202` on a duplicate). It no longer calls `vendor.get` or credits the account itself; the worker does that. It stays because mock-vendor sends each webhook only once: if payment is down at that moment, the client can report the deposit by hand. The response changes from `201`/`200` (Milestone 2) to `202`, and the client polls until it's credited. Add a `GET /deposits/{id}` (mirrors `GET /withdrawals/{id}`), or just watch the balance in `GET /accounts/me`.
 
 As built:
 
@@ -590,7 +592,7 @@ As built:
 - Secret: `payment.webhook.secret` (`WEBHOOK_SECRET`). While it's empty, every webhook gets `503` and a warning is logged at startup.
 - A body that has a valid signature but isn't JSON, or has no `vendorPaymentId`, gets `400`.
 - The time window is checked against its two ends, not with `abs(now - timestamp)`, which overflows for extreme values.
-- `POST /deposits` still credits directly (Milestone 5.5), with one change: if it finds a `PENDING` deposit (the webhook came first), it reads the vendor and completes that deposit instead of replaying it. Otherwise a webhook-created deposit could never be credited before A.5. The completion (still `PENDING`? → `completeDeposit` + `AccountService.deposit`, one transaction) is the step the A.5 worker reuses.
+- A `vendorPaymentId` that already belongs to a withdrawal: the webhook answers `202` and ignores it; `POST /deposits` answers `422`.
 
 #### A.5 Worker changes
 
@@ -604,7 +606,15 @@ The existing worker (Milestone 5.4) already has the back-off, `Throttled` handli
    | `DEPOSIT` / `PENDING` | `vendor.get(vendorPaymentId)` | set `amount` and `currency`, `AccountService.deposit` (`DEPOSIT` entry), → `COMPLETED` | still `CREATED` at the vendor, or unavailable → `attempts++`, back off. Throttled → reschedule, no `attempts++`. Not `PAYIN`, wrong currency, unknown id → `DECLINED` with `lastError` |
 
 3. **Name:** rename `WithdrawalWorker` to `PaymentWorker`, with a `switch` on type and status choosing the step.
-4. **Thin `POST /deposits`** (moved here from A.4 item 5): once the worker finishes `PENDING` deposits, switch `POST /deposits` to `registerPending` + `202`, and add `GET /deposits/{id}`. Do it in the same change as the worker step, so there's never a version where deposits aren't credited.
+4. **Thin `POST /deposits`** (moved here from A.4 item 5): `registerPending` + `202` (new or repeat, with a `Location`), plus `GET /deposits/{id}`. Done in the same change as the worker step, so there's never a version where deposits aren't credited.
+
+As built:
+
+- The worker is `PaymentWorker` (it was `PayoutWorker`). The query is by status only, `findTop10ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt`, because every non-terminal status belongs to one type. Each `StatusHandler` declares its type, and the worker refuses a payment whose type doesn't match.
+- The step is `PendingDepositHandler`. A payin still `CREATED` at the vendor is retried; a payout is declined in any status. There is no attempt limit for deposits: no money has moved, so waiting costs nothing.
+- The outcomes are `DepositService.complete` and `decline`, each one transaction and a no-op if the deposit is no longer `PENDING`, so a stale step can't credit twice.
+- `scheduleRetry`, `deferRetry` and `recordFailure` moved unchanged from `WithdrawalService` to `RetryService`, since both types use them.
+- `POST /deposits` no longer calls the vendor, so `VendorUnavailableException` and its `503` handler were removed.
 
 #### A.6 Config
 
