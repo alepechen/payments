@@ -131,8 +131,26 @@ class ApiTests {
     }
 
     @Test
+    void depositCanBeFoundByVendorPaymentId() throws Exception {
+        String vendorId = "payin-" + UUID.randomUUID();
+        String created = mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"vendorPaymentId":"%s"}""".formatted(vendorId)))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        String id = JsonPath.read(created, "$.id");
+
+        mvc.perform(get("/deposits").param("vendorPaymentId", vendorId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(id))
+                .andExpect(jsonPath("$.status").value("PENDING"));
+    }
+
+    @Test
     void unknownDepositIsNotFound() throws Exception {
         mvc.perform(get("/deposits/" + UUID.randomUUID())).andExpect(status().isNotFound());
+        mvc.perform(get("/deposits").param("vendorPaymentId", "payin-" + UUID.randomUUID()))
+                .andExpect(status().isNotFound());
     }
 
     @Test

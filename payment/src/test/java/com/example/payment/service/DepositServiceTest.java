@@ -140,6 +140,7 @@ class DepositServiceTest {
         assertThatThrownBy(() -> deposits.registerPending(vendorId))
                 .isInstanceOf(InvalidDepositException.class)
                 .hasMessageContaining("belongs to a withdrawal");
+        assertThatThrownBy(() -> deposits.getByVendorPaymentId(vendorId)).isInstanceOf(NotFoundException.class);
     }
 
     @Test
@@ -178,6 +179,7 @@ class DepositServiceTest {
     void getFindsDepositsOnly() {
         UUID id = deposits.registerPending(vendorId).payment().getId();
         assertThat(deposits.get(id).getId()).isEqualTo(id);
+        assertThat(deposits.getByVendorPaymentId(vendorId).getId()).isEqualTo(id);
 
         UUID withdrawal = withdrawals.create(
                 new CreateWithdrawalRequest("key-" + UUID.randomUUID(), 1, "USD")).payment().getId();

@@ -80,6 +80,14 @@ public class DepositService {
                 .orElseThrow(() -> new NotFoundException("Deposit %s not found".formatted(id)));
     }
 
+    /** For a client that learned of the deposit from the vendor, e.g. after a webhook: it has no deposit id. */
+    @Transactional(readOnly = true)
+    public Payment getByVendorPaymentId(String vendorPaymentId) {
+        return payments.findByVendorPaymentId(vendorPaymentId)
+                .filter(p -> p.getType() == PaymentType.DEPOSIT)
+                .orElseThrow(() -> new NotFoundException("Deposit for vendor payment %s not found".formatted(vendorPaymentId)));
+    }
+
     // --- worker outcomes: one short transaction each, a no-op if the deposit is no longer PENDING ---
 
     /** PENDING -> COMPLETED with the vendor's amount and currency, and the DEPOSIT ledger entry. */

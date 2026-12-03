@@ -615,6 +615,7 @@ As built:
 - The outcomes are `DepositService.complete` and `decline`, each one transaction and a no-op if the deposit is no longer `PENDING`, so a stale step can't credit twice.
 - `scheduleRetry`, `deferRetry` and `recordFailure` moved unchanged from `WithdrawalService` to `RetryService`, since both types use them.
 - `POST /deposits` no longer calls the vendor, so `VendorUnavailableException` and its `503` handler were removed.
+- `GET /deposits?vendorPaymentId=...` finds a deposit by the vendor's id (`404` if none, or if the id belongs to a withdrawal). A client that only learned of the payin from the vendor, as after a webhook, has no deposit id to poll.
 
 #### A.6 Config
 
