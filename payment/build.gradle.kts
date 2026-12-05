@@ -24,7 +24,7 @@ dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-validation")
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	implementation("org.springframework.boot:spring-boot-starter-restclient")
-	runtimeOnly("com.h2database:h2")
+	runtimeOnly("org.postgresql:postgresql")
 	implementation("io.github.resilience4j:resilience4j-retry:2.3.0")
 	implementation("io.github.resilience4j:resilience4j-ratelimiter:2.3.0")
 	implementation("io.github.resilience4j:resilience4j-circuitbreaker:2.3.0")
@@ -33,6 +33,7 @@ dependencies {
 	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 	testImplementation("org.wiremock:wiremock-standalone:3.+")
 	testImplementation("org.awaitility:awaitility")
+	testImplementation("org.testcontainers:testcontainers-postgresql")
 }
 
 tasks.withType<Test> {

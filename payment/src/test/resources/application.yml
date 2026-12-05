@@ -1,6 +1,8 @@
 spring:
   datasource:
-    url: jdbc:h2:mem:test;DB_CLOSE_DELAY=-1
+    # Testcontainers JDBC URL: one Postgres container per test JVM, shared by all test classes
+    url: jdbc:tc:postgresql:17:///payment?TC_DAEMON=true
+    driver-class-name: org.testcontainers.jdbc.ContainerDatabaseDriver
   jpa:
     hibernate.ddl-auto: create-drop
 payment:

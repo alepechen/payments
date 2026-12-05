@@ -18,7 +18,7 @@ class VendorConfig {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
 
-    // vendor.base-url, or VENDOR_BASE_URL on Fly. The 8081 default is because payment itself
+    // vendor.base-url. The 8081 default is because payment itself
     // listens on 8080 (mock-vendor needs server.port=8081 locally).
     @Bean
     RestClient vendorRestClient(RestClient.Builder builder,

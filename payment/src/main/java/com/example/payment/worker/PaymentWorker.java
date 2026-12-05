@@ -20,7 +20,7 @@ import java.util.Map;
  * PENDING. The handler is chosen by status, since every non-terminal status belongs to exactly one type.
  */
 @Component
-class PaymentWorker {
+public class PaymentWorker {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentWorker.class);
 

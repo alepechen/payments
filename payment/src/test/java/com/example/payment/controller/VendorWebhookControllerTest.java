@@ -1,5 +1,7 @@
 package com.example.payment.controller;
 
+import com.example.payment.domain.LedgerEntry;
+import com.example.payment.domain.LedgerEntryType;
 import com.example.payment.domain.Payment;
 import com.example.payment.domain.PaymentStatus;
 import com.example.payment.domain.PaymentType;
@@ -9,6 +11,7 @@ import com.example.payment.dto.CreateWithdrawalRequest;
 import com.example.payment.service.AccountQueryService;
 import com.example.payment.service.WithdrawalService;
 import com.example.payment.vendor.FakeVendorGateway;
+import com.example.payment.worker.PaymentWorker;
 import com.example.vendor.api.VendorPaths;
 import com.example.vendor.api.WebhookSignature;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +28,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,11 +53,17 @@ class VendorWebhookControllerTest {
     @Autowired AccountQueryService accounts;
     @Autowired WithdrawalService withdrawals;
     @Autowired TransactionTemplate tx;
+    @Autowired PaymentWorker worker;
+
+    private static final Set<PaymentStatus> IN_FLIGHT =
+            Set.of(PaymentStatus.PENDING, PaymentStatus.CREATED, PaymentStatus.HELD, PaymentStatus.INITIATED);
 
     String vendorId;
 
     @BeforeEach
     void setUp() {
+        vendor.reset();
+        drainDuePayments();
         vendor.reset();
         vendorId = "payin-" + UUID.randomUUID();
     }
@@ -179,7 +190,38 @@ class VendorWebhookControllerTest {
         assertThat(unchanged.getType()).isEqualTo(PaymentType.WITHDRAWAL);
     }
 
+    @Test
+    void webhookThenWorkerTickCreditsTheDepositOnce() throws Exception {
+        vendor.givenPayin(vendorId, 700, "USD");
+        long before = balance();
+
+        send(payinCompleted(vendorId)).andExpect(status().isAccepted());
+        worker.tick();
+
+        Payment deposit = payments.findByVendorPaymentId(vendorId).orElseThrow();
+        assertThat(deposit.getStatus()).isEqualTo(PaymentStatus.COMPLETED);
+        assertThat(deposit.getAmount()).isEqualTo(700);
+        assertThat(balance()).isEqualTo(before + 700);
+        assertThat(ledger.findByPaymentId(deposit.getId()))
+                .extracting(LedgerEntry::getEntryType).containsExactly(LedgerEntryType.DEPOSIT);
+
+        worker.tick();                                  // terminal: not credited again
+        assertThat(balance()).isEqualTo(before + 700);
+    }
+
     // --- helpers ---
+
+    /** Runs leftovers from other test classes to a terminal state, so a tick reaches our payment. */
+    private void drainDuePayments() {
+        for (int i = 0; i < 100 && !due().isEmpty(); i++) {
+            worker.tick();
+        }
+        assertThat(due()).as("payments left over by other tests").isEmpty();
+    }
+
+    private List<Payment> due() {
+        return payments.findTop10ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAt(IN_FLIGHT, Instant.now());
+    }
 
     private ResultActions registerManually() throws Exception {
         return mvc.perform(post("/deposits").contentType(MediaType.APPLICATION_JSON)
